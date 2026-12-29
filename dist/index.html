@@ -1085,6 +1085,20 @@ function MergedStatusNote({ statusLabel, value, onChange, label }) {
   </>;
 }
 
+// 기존 이용인 객체/ID를 수정하지 않고 배열의 순서만 변경합니다.
+function reorderParticipants(items, sourceId, targetId, edge) {
+  const sameId = (a,b) => String(a) === String(b);
+  if (sameId(sourceId,targetId) || !['before','after'].includes(edge)) return items;
+  const source = items.findIndex(p => sameId(p.id,sourceId));
+  const target = items.findIndex(p => sameId(p.id,targetId));
+  if (source < 0 || target < 0) return items;
+  const next = items.slice();
+  const [moved] = next.splice(source,1);
+  const insert = next.findIndex(p => sameId(p.id,targetId)) + (edge === 'after' ? 1 : 0);
+  next.splice(insert,0,moved);
+  return next.every((p,i) => p === items[i]) ? items : next;
+}
+
 let excelLibraryPromise;
 const loadExcelLibrary = () => {
   if (window.ExcelJS) return Promise.resolve();
@@ -1165,6 +1179,21 @@ const [darkMode, setDarkMode] = useState(false);
 const [lastModifiedInfo, setLastModifiedInfo] = useState({ user: '담당직원', time: '방금 전' });
 const [toastMessage, setToastMessage] = useState('');
 const [isParticipantModalOpen, setIsParticipantModalOpen] = useState(false);
+const orderListRef = React.useRef(null);
+const orderDragRef = React.useRef(null);
+const [orderDragPreview, setOrderDragPreview] = useState(null);
+useEffect(() => {
+  if (!isParticipantModalOpen) {
+    const drag = orderDragRef.current;
+    if (drag?.raf) cancelAnimationFrame(drag.raf);
+    orderDragRef.current = null;
+    setOrderDragPreview(null);
+  }
+  return () => {
+    const drag = orderDragRef.current;
+    if (drag?.raf) cancelAnimationFrame(drag.raf);
+  };
+}, [isParticipantModalOpen]);
 const [isStatsModalOpen, setIsStatsModalOpen] = useState(false);
 const [newParticipantName, setNewParticipantName] = useState('');
 const [newParticipantTeacher, setNewParticipantTeacher] = useState('김교사');
@@ -1172,7 +1201,7 @@ const [newTeacherName, setNewTeacherName] = useState('');
 const [newTeacherCode, setNewTeacherCode] = useState('');
 const [deleteConfirmTarget, setDeleteConfirmTarget] = useState(null);
 const [statsScope, setStatsScope] = useState('month');
-const [statsView, setStatsView] = useState('person');
+const [statsView, setStatsView] = useState('all');
 const [openStatusDate, setOpenStatusDate] = useState(null);
 const [checklistData, setChecklistData] = useState({});
 const [sharedReady, setSharedReady] = useState(false);
@@ -1698,14 +1727,92 @@ if (p) {
 setDeleteConfirmTarget({ type: 'participant', id, name: p.name });
 }
 };
-const handleMoveParticipant = (index, direction) => {
-const updated = [...participants];
-const targetIndex = direction === 'up' ? index - 1 : index + 1;
-if (targetIndex < 0 || targetIndex >= updated.length) return;
-const temp = updated[index];
-updated[index] = updated[targetIndex];
-updated[targetIndex] = temp;
-setParticipants(updated);
+// 마우스와 터치 모두 손잡이를 잡고 드래그할 수 있습니다.
+const getOrderDropTarget = (drag) => {
+  const list = orderListRef.current;
+  if (!list) return null;
+  const rows = Array.from(list.querySelectorAll('[data-participant-order-id]'))
+    .filter(row => row.dataset.participantOrderId !== String(drag.id));
+  if (!rows.length) return null;
+  for (const row of rows) {
+    const rect = row.getBoundingClientRect();
+    if (drag.y < (rect.top + rect.bottom) / 2) return {id: row.dataset.participantOrderId, edge: 'before'};
+  }
+  return {id: rows[rows.length - 1].dataset.participantOrderId, edge: 'after'};
+};
+const refreshOrderPreview = (drag) => {
+  const target = getOrderDropTarget(drag);
+  drag.target = target;
+  const next = {id: String(drag.id), targetId: target?.id, edge: target?.edge};
+  setOrderDragPreview(old => old?.id === next.id && old?.targetId === next.targetId && old?.edge === next.edge ? old : next);
+};
+const animateOrderScroll = () => {
+  const drag = orderDragRef.current;
+  if (!drag?.active) return;
+  const scroller = drag.scroller;
+  if (scroller) {
+    const rect = scroller.getBoundingClientRect();
+    const edgeSize = Math.min(65, rect.height / 4);
+    const up = Math.max(0, Math.min(1,(rect.top + edgeSize - drag.y)/edgeSize));
+    const down = Math.max(0, Math.min(1,(drag.y - rect.bottom + edgeSize)/edgeSize));
+    const velocity = Math.round(18 * (down - up));
+    if (velocity) {
+      const old = scroller.scrollTop;
+      scroller.scrollTop += velocity;
+      if (old !== scroller.scrollTop) refreshOrderPreview(drag);
+    }
+  }
+  drag.raf = requestAnimationFrame(animateOrderScroll);
+};
+const handleOrderPointerDown = (event, id) => {
+  if (event.button !== 0 || event.isPrimary === false || participants.length < 2 || orderDragRef.current) return;
+  const handle = event.currentTarget;
+  event.preventDefault();
+  handle.focus({preventScroll:true});
+  try { handle.setPointerCapture(event.pointerId); } catch (_) { return; }
+  orderDragRef.current = {id, pointerId:event.pointerId, startX:event.clientX, startY:event.clientY,
+    x:event.clientX, y:event.clientY, active:false, raf:null, target:null,
+    scroller:orderListRef.current?.closest('.overflow-y-auto')};
+};
+const handleOrderPointerMove = (event) => {
+  const drag = orderDragRef.current;
+  if (!drag || drag.pointerId !== event.pointerId) return;
+  drag.x = event.clientX; drag.y = event.clientY;
+  if (!drag.active && Math.hypot(drag.x - drag.startX, drag.y - drag.startY) < 5) return;
+  if (!drag.active) {
+    drag.active = true;
+    drag.raf = requestAnimationFrame(animateOrderScroll);
+  }
+  refreshOrderPreview(drag);
+};
+const finishOrderDrag = (event, commit) => {
+  const drag = orderDragRef.current;
+  if (!drag || drag.pointerId !== event.pointerId) return;
+  orderDragRef.current = null;
+  if (drag.raf) cancelAnimationFrame(drag.raf);
+  setOrderDragPreview(null);
+  if (!commit || !drag.active) return;
+  drag.x = event.clientX; drag.y = event.clientY;
+  const list = orderListRef.current;
+  if (!list) return;
+  const rect = list.getBoundingClientRect();
+  const viewport = drag.scroller?.getBoundingClientRect() || rect;
+  if (drag.x < rect.left - 25 || drag.x > rect.right + 25 ||
+      drag.y < viewport.top - 25 || drag.y > viewport.bottom + 25) return;
+  const target = getOrderDropTarget(drag);
+  if (target) setParticipants(prev => reorderParticipants(prev,drag.id,target.id,target.edge));
+};
+const handleOrderKey = (event, id) => {
+  if (!['ArrowUp','ArrowDown','Home','End'].includes(event.key)) return;
+  event.preventDefault();
+  setParticipants(prev => {
+    const index = prev.findIndex(p => p.id === id);
+    if (index < 0) return prev;
+    const up = event.key === 'ArrowUp' || event.key === 'Home';
+    const target = event.key === 'Home' ? 0 : event.key === 'End' ? prev.length - 1 : index + (up ? -1 : 1);
+    if (target < 0 || target >= prev.length) return prev;
+    return reorderParticipants(prev,id,prev[target].id,up ? 'before' : 'after');
+  });
 };
 const handleAddTeacher = () => {
 if (!newTeacherName.trim()) {
@@ -3106,10 +3213,23 @@ className="w-full py-2 bg-[#192755] text-white font-extrabold rounded-xl hover:b
 <span>등록된 이용인 목록 및 순서 변경</span>
 <span className="text-[11px] font-normal text-slate-400">총 {participants.length}명</span>
 </h3>
-<div className="divide-y divide-slate-200 dark:divide-slate-700 border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden">
+<p className="text-[11px] text-slate-500 dark:text-slate-400">손잡이를 잡고 위아래로 끌어 순서를 변경하세요.</p>
+<div ref={orderListRef} className="divide-y divide-slate-200 dark:divide-slate-700 border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden">
 {participants.map((p, idx) => (
-<div key={p.id} className="p-2.5 bg-white dark:bg-slate-800 flex items-center justify-between gap-2">
+<div key={p.id} data-participant-order-id={String(p.id)}
+ className={`p-2.5 bg-white dark:bg-slate-800 flex items-center justify-between gap-2 transition-opacity ${orderDragPreview?.id === String(p.id) ? 'opacity-40' : ''}`}
+ style={orderDragPreview?.targetId === String(p.id) ? {boxShadow: `inset 0 ${orderDragPreview.edge === 'before' ? '3px' : '-3px'} 0 #FD6D9A`} : undefined}>
 <div className="flex items-center gap-2">
+<button type="button" aria-label={`${p.name} 순서 변경`} title="끌어서 이동 · 키보드 방향키 또는 Home/End"
+ className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700 hover:text-[#FD6D9A] focus:outline-none focus:ring-2 focus:ring-[#FD6D9A] cursor-grab active:cursor-grabbing shrink-0"
+ style={{touchAction:'none',userSelect:'none'}}
+ onPointerDown={(e)=>handleOrderPointerDown(e,p.id)} onPointerMove={handleOrderPointerMove}
+ onPointerUp={(e)=>finishOrderDrag(e,true)} onPointerCancel={(e)=>finishOrderDrag(e,false)}
+ onLostPointerCapture={(e)=>finishOrderDrag(e,false)} onKeyDown={(e)=>handleOrderKey(e,p.id)}>
+ <svg className="w-5 h-5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+ <circle cx="9" cy="5" r="1.6"/><circle cx="15" cy="5" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="19" r="1.6"/><circle cx="15" cy="19" r="1.6"/>
+ </svg>
+</button>
 <span className="w-5 h-5 bg-slate-100 dark:bg-slate-700 text-slate-500 rounded-full flex items-center justify-center font-bold text-[10px]">
 {idx + 1}
 </span>
@@ -3126,22 +3246,6 @@ className="text-[11px] bg-slate-100 dark:bg-slate-700 rounded px-2 py-0.5 font-b
 </select>
 </div>
 <div className="flex items-center gap-1">
-<button
-disabled={idx === 0}
-onClick={() => handleMoveParticipant(idx, 'up')}
-className="p-1 hover:bg-slate-100 dark:hover:bg-slate-700 rounded disabled:opacity-30 cursor-pointer"
-title="위로 이동"
->
-<IconArrowUp className="w-4 h-4" />
-</button>
-<button
-disabled={idx === participants.length - 1}
-onClick={() => handleMoveParticipant(idx, 'down')}
-className="p-1 hover:bg-slate-100 dark:hover:bg-slate-700 rounded disabled:opacity-30 cursor-pointer"
-title="아래로 이동"
->
-<IconArrowDown className="w-4 h-4" />
-</button>
 <button
 onClick={() => handleDeleteParticipant(p.id)}
 className="p-1 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded cursor-pointer"
@@ -3238,13 +3342,13 @@ className="p-1 rounded-lg hover:bg-slate-700 text-slate-300 hover:text-white tra
 <div className="flex flex-wrap items-center justify-end gap-1.5">
 <div className="flex items-center gap-1 bg-white dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
 <button
-onClick={() => setStatsView('person')}
-className={`px-2 py-1 rounded-lg text-xs transition cursor-pointer ${statsView === 'person' ? 'bg-[#192755] text-white' : 'text-slate-600 dark:text-slate-300'}`}
->개인별</button>
-<button
 onClick={() => setStatsView('all')}
 className={`px-2 py-1 rounded-lg text-xs transition cursor-pointer ${statsView === 'all' ? 'bg-[#FD6D9A] text-white' : 'text-slate-600 dark:text-slate-300'}`}
 >전체 이용인</button>
+<button
+onClick={() => setStatsView('person')}
+className={`px-2 py-1 rounded-lg text-xs transition cursor-pointer ${statsView === 'person' ? 'bg-[#192755] text-white' : 'text-slate-600 dark:text-slate-300'}`}
+>개인별</button>
 </div>
 <div className="flex items-center gap-1 bg-white dark:bg-slate-800 px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold">
 <select value={year} onChange={(e) => {
@@ -3301,8 +3405,8 @@ className={`px-2 py-1 rounded-lg text-xs transition cursor-pointer ${statsView =
 <thead>
 <tr className="bg-white dark:bg-slate-800 text-slate-500 dark:text-slate-400">
 <th className="px-2.5 py-2 text-left font-extrabold">이용인</th>
-<th className="px-2.5 py-2 text-center font-extrabold">개인선택 등원</th>
-<th className="px-2.5 py-2 text-center font-extrabold">일상생활 등원</th>
+<th className="px-2.5 py-2 text-center font-extrabold">개인선택 참여</th>
+<th className="px-2.5 py-2 text-center font-extrabold">일상생활 참여</th>
 <th className="px-2.5 py-2 text-center font-extrabold">결석</th>
 <th className="px-2.5 py-2 text-center font-extrabold">미지원</th>
 <th className="px-2.5 py-2 text-center font-extrabold">휴원</th>
