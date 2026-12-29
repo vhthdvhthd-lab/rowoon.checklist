@@ -716,6 +716,7 @@ const SHARED_SETTINGS_KEY = 'settings';
 const SHARED_CHECKLISTS_KEY = 'checklists';
 const SHARED_SYNC_INTERVAL = 120000;
 const AVAILABLE_YEARS = [2026, 2027, 2028, 2029, 2030];
+// 2026년 화면/입력 규칙은 보존하고, 2027년 1월부터 새 기능을 적용합니다.
 const getAvailableMonths = (selectedYear) =>
   selectedYear === 2026
     ? [8, 9, 10, 11, 12]
@@ -843,7 +844,9 @@ const PERSONAL_ACTIVITIES = [
 { key: 'creation', label: '창작활동' },
 { key: 'other', label: '기타' }
 ];
-// 참여 횟수는 기존 출결 상태 기준이다. 활동 체크 여부와 무관하게 등원 1일 = 1회.
+// 참여 횟수는 기존 출결 상태 기준이다.
+// 활동 체크 여부와 무관하게 등원 1일 = 1회.
+const isModernChecklistMonth = key => String(key) >= '2027-01';
 const getPersonalAttendance = (day = {}) => day.status || '등원';
 const getDailyAttendance = (day = {}) => day.dailyStatus ?? day.status ?? '등원';
 const getParticipationMonths = (scope, year, monthKey, participants, data) =>
@@ -893,6 +896,12 @@ function editDayNote(day = {}, kind, note) {
   }
   return next;
 }
+function displayedDayNoteForMonth(day, kind, monthKey) {
+  return isModernChecklistMonth(monthKey) ? displayedDayNote(day, kind) : (day[noteFields(kind)[0]] || '');
+}
+function editDayNoteForMonth(day, kind, note, monthKey) {
+  return isModernChecklistMonth(monthKey) ? editDayNote(day, kind, note) : { ...day, [noteFields(kind)[0]]: note };
+}
 function previousMonthKey(key) {
   const [year, month] = key.split('-').map(Number);
   const prev = new Date(year, month - 2, 1);
@@ -901,6 +910,8 @@ function previousMonthKey(key) {
 const OPINION_FIELDS = ['integratedPersonalNote','integratedDailyNote'];
 function resolvedMonthOpinions(personMonths = {}, monthKey) {
   const stored = personMonths[monthKey] || { days: {} };
+  // 과거 기록을 볼 때 자동복사를 실행하거나 저장하지 않습니다.
+  if (!isModernChecklistMonth(monthKey)) return { days: {}, ...stored };
   const previous = personMonths[previousMonthKey(monthKey)] || {};
   const result = { days: {}, ...stored };
   for (const field of OPINION_FIELDS) {
@@ -1155,6 +1166,7 @@ const today = useMemo(() => new Date(), []);
 const initialYearMonth = useMemo(() => getInitialYearMonth(), []);
 const [year, setYear] = useState(initialYearMonth.year);
 const [month, setMonth] = useState(initialYearMonth.month);
+const modernFeatures = year >= 2027;
 
 useEffect(() => {
   let observedCalendarMonth = `${initialYearMonth.year}-${initialYearMonth.month}`;
@@ -1183,7 +1195,7 @@ const orderListRef = React.useRef(null);
 const orderDragRef = React.useRef(null);
 const [orderDragPreview, setOrderDragPreview] = useState(null);
 useEffect(() => {
-  if (!isParticipantModalOpen) {
+  if (!isParticipantModalOpen || !modernFeatures) {
     const drag = orderDragRef.current;
     if (drag?.raf) cancelAnimationFrame(drag.raf);
     orderDragRef.current = null;
@@ -1193,7 +1205,7 @@ useEffect(() => {
     const drag = orderDragRef.current;
     if (drag?.raf) cancelAnimationFrame(drag.raf);
   };
-}, [isParticipantModalOpen]);
+}, [isParticipantModalOpen, modernFeatures]);
 const [isStatsModalOpen, setIsStatsModalOpen] = useState(false);
 const [newParticipantName, setNewParticipantName] = useState('');
 const [newParticipantTeacher, setNewParticipantTeacher] = useState('김교사');
@@ -1201,7 +1213,8 @@ const [newTeacherName, setNewTeacherName] = useState('');
 const [newTeacherCode, setNewTeacherCode] = useState('');
 const [deleteConfirmTarget, setDeleteConfirmTarget] = useState(null);
 const [statsScope, setStatsScope] = useState('month');
-const [statsView, setStatsView] = useState('all');
+const [statsView, setStatsView] = useState(modernFeatures ? 'all' : 'person');
+useEffect(() => { setStatsView(modernFeatures ? 'all' : 'person'); }, [modernFeatures]);
 const [openStatusDate, setOpenStatusDate] = useState(null);
 const [checklistData, setChecklistData] = useState({});
 const [sharedReady, setSharedReady] = useState(false);
@@ -1540,7 +1553,7 @@ const currentMonthRecord = useMemo(() => {
 return resolvedMonthOpinions(checklistData[selectedParticipantId] || {}, monthKey);
 }, [checklistData, selectedParticipantId, monthKey]);
 const storedMonthRecord = checklistData[selectedParticipantId]?.[monthKey] || {};
-const opinionWasCarried = field => !storedMonthRecord[field] && !storedMonthRecord[field + 'Initialized'] && Boolean(currentMonthRecord[field]);
+const opinionWasCarried = field => modernFeatures && !storedMonthRecord[field] && !storedMonthRecord[field + 'Initialized'] && Boolean(currentMonthRecord[field]);
 const updateChecklist = (updater) => {
 setSharedPending(true);
 checklistDirtyRef.current = true;
@@ -1587,7 +1600,7 @@ const handleMonthAbsent = (kind) => {
 };
 const handleDailyNoteChange = (dateKey, note) => {
   updateChecklist(prev => ({ ...prev, days: { ...prev.days,
-    [dateKey]: editDayNote(prev.days[dateKey] || {}, 'daily', note)
+    [dateKey]: editDayNoteForMonth(prev.days[dateKey] || {}, 'daily', note, monthKey)
   } }));
 };
 const dailyLevelCount = (field, level) => monthDays.filter(d => {
@@ -1684,7 +1697,7 @@ return {
 ...prev,
 days: {
 ...prev.days,
-[dateKey]: editDayNote(dayObj, 'personal', note)
+[dateKey]: editDayNoteForMonth(dayObj, 'personal', note, monthKey)
 }
 };
 });
@@ -1693,14 +1706,14 @@ const handleIntegratedPersonalNoteChange = (note) => {
 updateChecklist(prev => ({
 ...prev,
 integratedPersonalNote: note,
-integratedPersonalNoteInitialized: true
+...(modernFeatures ? { integratedPersonalNoteInitialized: true } : {})
 }));
 };
 const handleIntegratedNoteChange = (note) => {
 updateChecklist(prev => ({
 ...prev,
 integratedDailyNote: note,
-integratedDailyNoteInitialized: true
+...(modernFeatures ? { integratedDailyNoteInitialized: true } : {})
 }));
 };
 const handleAddParticipant = () => {
@@ -1726,6 +1739,14 @@ const p = participants.find(item => item.id === id);
 if (p) {
 setDeleteConfirmTarget({ type: 'participant', id, name: p.name });
 }
+};
+// 2026년의 기존 화살표도 동일한 공용 이용인 목록 순서를 변경합니다.
+const handleMoveParticipant = (index, direction) => {
+  setParticipants(prev => {
+    const target = direction === 'up' ? index - 1 : index + 1;
+    if (index < 0 || index >= prev.length || target < 0 || target >= prev.length) return prev;
+    return reorderParticipants(prev, prev[index].id, prev[target].id, direction === 'up' ? 'before' : 'after');
+  });
 };
 // 마우스와 터치 모두 손잡이를 잡고 드래그할 수 있습니다.
 const getOrderDropTarget = (drag) => {
@@ -2726,8 +2747,9 @@ const status = dayData.status || '등원';
 const holidayName = getKoreanHolidayName(d.dateKey);
 const displayStatus = holidayName ? '휴원' : status;
 const personal = dayData.personal || {};
-const note = displayedDayNote(dayData, 'personal');
+const note = displayedDayNoteForMonth(dayData, 'personal', monthKey);
 const isInactive = !!holidayName || status === '결석' || status === '미지원' || status === '휴원';
+const mergedInactive = modernFeatures ? isInactive : !!holidayName || status === '휴원';
 let rowBg = '';
 if (d.isToday) rowBg = 'bg-sky-50/90 dark:bg-sky-950/40';
 else if (d.isWeekend) rowBg = 'bg-slate-100/70 dark:bg-slate-900/40';
@@ -2780,14 +2802,20 @@ option === status ? 'bg-slate-100 dark:bg-slate-700' : ''
 </div>
 )}
 </td>
-{isInactive ? (
+{mergedInactive ? (
 <td
 colSpan={PERSONAL_ACTIVITIES.length + 1}
 className="print-holiday-cell p-1 text-center border-r border-slate-200 dark:border-slate-700 print:border-black bg-slate-50 dark:bg-slate-900/40"
 >
+{modernFeatures ? (
 <MergedStatusNote statusLabel={holidayName || status} value={note}
   label={`${d.day}일 개인선택활동 비고`}
   onChange={(e) => handlePersonalNoteChange(d.dateKey, e.target.value)} />
+) : (
+<span className="print-holiday-label flex items-center justify-center w-full font-black text-sm text-slate-700 dark:text-slate-200 print:text-[11px] print:font-extrabold">
+{[holidayName || '휴원', note].filter(Boolean).join(' · ')}
+</span>
+)}
 </td>
 ) : PERSONAL_ACTIVITIES.map(act => {
 const isChecked = !!personal[act.key];
@@ -2811,7 +2839,7 @@ isInactive
 </td>
 );
 })}
-{!isInactive && <td className="record-note-cell">
+{!mergedInactive && <td className="record-note-cell">
 <NoteField
 label={`${d.day}일 개인선택활동 비고`}
 value={note}
@@ -2902,6 +2930,7 @@ const displayStatus = holidayName ? '휴원' : status;
 const oral = dayData.oral || '';
 const meal = dayData.meal || '';
 const isInactive = !!holidayName || status === '결석' || status === '미지원' || status === '휴원';
+const mergedInactive = modernFeatures ? isInactive : !!holidayName || status === '휴원';
 let rowBg = '';
 if (d.isToday) rowBg = 'bg-sky-50/90 dark:bg-sky-950/40';
 else if (d.isWeekend) rowBg = 'bg-slate-100/70 dark:bg-slate-900/40';
@@ -2955,11 +2984,17 @@ option === status ? 'bg-slate-100 dark:bg-slate-700' : ''
 </div>
 )}
 </td>
-{isInactive ? (
+{mergedInactive ? (
 <td colSpan={3} className="print-holiday-cell p-2 text-center border-r border-slate-200 dark:border-slate-700 print:border-black">
-<MergedStatusNote statusLabel={holidayName || status} value={displayedDayNote(dayData, 'daily')}
+{modernFeatures ? (
+<MergedStatusNote statusLabel={holidayName || status} value={displayedDayNoteForMonth(dayData, 'daily', monthKey)}
   label={`${d.day}일 일상생활지원 비고`}
   onChange={(e) => handleDailyNoteChange(d.dateKey, e.target.value)} />
+) : (
+<div className="print-holiday-label w-full flex items-center justify-center min-h-[38px] px-3 font-black text-sm text-slate-700 dark:text-slate-200 print:text-black print:text-[11px]">
+{[holidayName || '휴원', dayData.dailyNote].filter(Boolean).join(' · ')}
+</div>
+)}
 </td>
 ) : (
 <>
@@ -3005,8 +3040,8 @@ isInactive
 </td>
 </>
 )}
-{!isInactive && <td className="record-note-cell border-l border-slate-200 dark:border-slate-600 print:border-black">
-<NoteField label={`${d.day}일 일상생활지원 비고`} value={displayedDayNote(dayData, 'daily')} onChange={(e) => handleDailyNoteChange(d.dateKey, e.target.value)} />
+{!mergedInactive && <td className="record-note-cell border-l border-slate-200 dark:border-slate-600 print:border-black">
+<NoteField label={`${d.day}일 일상생활지원 비고`} value={displayedDayNoteForMonth(dayData, 'daily', monthKey)} onChange={(e) => handleDailyNoteChange(d.dateKey, e.target.value)} />
 </td>}
 </tr>
 );
@@ -3213,13 +3248,14 @@ className="w-full py-2 bg-[#192755] text-white font-extrabold rounded-xl hover:b
 <span>등록된 이용인 목록 및 순서 변경</span>
 <span className="text-[11px] font-normal text-slate-400">총 {participants.length}명</span>
 </h3>
-<p className="text-[11px] text-slate-500 dark:text-slate-400">손잡이를 잡고 위아래로 끌어 순서를 변경하세요.</p>
+{modernFeatures && <p className="text-[11px] text-slate-500 dark:text-slate-400">손잡이를 잡고 위아래로 끌어 순서를 변경하세요.</p>}
 <div ref={orderListRef} className="divide-y divide-slate-200 dark:divide-slate-700 border border-slate-200 dark:border-slate-700 rounded-xl overflow-hidden">
 {participants.map((p, idx) => (
 <div key={p.id} data-participant-order-id={String(p.id)}
  className={`p-2.5 bg-white dark:bg-slate-800 flex items-center justify-between gap-2 transition-opacity ${orderDragPreview?.id === String(p.id) ? 'opacity-40' : ''}`}
  style={orderDragPreview?.targetId === String(p.id) ? {boxShadow: `inset 0 ${orderDragPreview.edge === 'before' ? '3px' : '-3px'} 0 #FD6D9A`} : undefined}>
 <div className="flex items-center gap-2">
+{modernFeatures && (
 <button type="button" aria-label={`${p.name} 순서 변경`} title="끌어서 이동 · 키보드 방향키 또는 Home/End"
  className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-700 hover:text-[#FD6D9A] focus:outline-none focus:ring-2 focus:ring-[#FD6D9A] cursor-grab active:cursor-grabbing shrink-0"
  style={{touchAction:'none',userSelect:'none'}}
@@ -3230,6 +3266,7 @@ className="w-full py-2 bg-[#192755] text-white font-extrabold rounded-xl hover:b
  <circle cx="9" cy="5" r="1.6"/><circle cx="15" cy="5" r="1.6"/><circle cx="9" cy="12" r="1.6"/><circle cx="15" cy="12" r="1.6"/><circle cx="9" cy="19" r="1.6"/><circle cx="15" cy="19" r="1.6"/>
  </svg>
 </button>
+)}
 <span className="w-5 h-5 bg-slate-100 dark:bg-slate-700 text-slate-500 rounded-full flex items-center justify-center font-bold text-[10px]">
 {idx + 1}
 </span>
@@ -3246,6 +3283,24 @@ className="text-[11px] bg-slate-100 dark:bg-slate-700 rounded px-2 py-0.5 font-b
 </select>
 </div>
 <div className="flex items-center gap-1">
+{!modernFeatures && (<>
+<button
+disabled={idx === 0}
+onClick={() => handleMoveParticipant(idx, 'up')}
+className="p-1 hover:bg-slate-100 dark:hover:bg-slate-700 rounded disabled:opacity-30 cursor-pointer"
+title="위로 이동"
+>
+<IconArrowUp className="w-4 h-4" />
+</button>
+<button
+disabled={idx === participants.length - 1}
+onClick={() => handleMoveParticipant(idx, 'down')}
+className="p-1 hover:bg-slate-100 dark:hover:bg-slate-700 rounded disabled:opacity-30 cursor-pointer"
+title="아래로 이동"
+>
+<IconArrowDown className="w-4 h-4" />
+</button>
+</>)}
 <button
 onClick={() => handleDeleteParticipant(p.id)}
 className="p-1 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded cursor-pointer"
@@ -3340,6 +3395,7 @@ className="p-1 rounded-lg hover:bg-slate-700 text-slate-300 hover:text-white tra
 조회 기간:
 </span>
 <div className="flex flex-wrap items-center justify-end gap-1.5">
+{modernFeatures ? (
 <div className="flex items-center gap-1 bg-white dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
 <button
 onClick={() => setStatsView('all')}
@@ -3350,6 +3406,18 @@ onClick={() => setStatsView('person')}
 className={`px-2 py-1 rounded-lg text-xs transition cursor-pointer ${statsView === 'person' ? 'bg-[#192755] text-white' : 'text-slate-600 dark:text-slate-300'}`}
 >개인별</button>
 </div>
+) : (
+<div className="flex items-center gap-1 bg-white dark:bg-slate-800 p-1 rounded-xl border border-slate-200 dark:border-slate-700">
+<button
+onClick={() => setStatsView('person')}
+className={`px-2 py-1 rounded-lg text-xs transition cursor-pointer ${statsView === 'person' ? 'bg-[#192755] text-white' : 'text-slate-600 dark:text-slate-300'}`}
+>개인별</button>
+<button
+onClick={() => setStatsView('all')}
+className={`px-2 py-1 rounded-lg text-xs transition cursor-pointer ${statsView === 'all' ? 'bg-[#FD6D9A] text-white' : 'text-slate-600 dark:text-slate-300'}`}
+>전체 이용인</button>
+</div>
+)}
 <div className="flex items-center gap-1 bg-white dark:bg-slate-800 px-2 py-1 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-bold">
 <select value={year} onChange={(e) => {
   const nextYear = Number(e.target.value);
@@ -3375,6 +3443,7 @@ className={`px-2 py-1 rounded-lg text-xs transition cursor-pointer ${statsView =
   ? `${year}년 ${month}월 운영일수(주말·휴원·공휴일 제외): ${displayStats.overallOperatingDays}일 · 등록 이용인 ${participants.length}명 전체 합산`
   : `${year}년 ${month}월 운영일수(주말·휴원·공휴일 제외): ${displayStats.overallOperatingDays}일`}
 </div>
+{modernFeatures ? (
 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
 <div className="bg-violet-50 dark:bg-violet-950/40 p-3 rounded-xl border border-violet-200 dark:border-violet-800 text-center">
 <span className="text-[11px] text-violet-700 dark:text-violet-400 block font-semibold mb-0.5">개인선택활동 참여 횟수</span>
@@ -3392,6 +3461,57 @@ className={`px-2 py-1 rounded-lg text-xs transition cursor-pointer ${statsView =
 <span className="text-[10px] text-amber-600/80 block mt-0.5 font-medium">선택한 조회 기간</span>
 </div>
 </div>
+) : (
+<div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+<div className="bg-emerald-50 dark:bg-emerald-950/40 p-3 rounded-xl border border-emerald-200 dark:border-emerald-800 text-center">
+<span className="text-[11px] text-emerald-700 dark:text-emerald-400 block font-semibold mb-0.5">등원율</span>
+<span className="text-2xl font-black text-emerald-700 dark:text-emerald-300">
+{displayStats.overallAttendanceRate}%
+</span>
+<span className="text-[10px] text-emerald-600/80 block mt-0.5 font-medium">
+등원 {displayStats.totalAttendance}일 · 미지원 {displayStats.totalUnsupported}일
+</span>
+</div>
+<div className="bg-violet-50 dark:bg-violet-950/40 p-3 rounded-xl border border-violet-200 dark:border-violet-800 text-center">
+<span className="text-[11px] text-violet-700 dark:text-violet-400 block font-semibold mb-0.5">전체 선택활동 참여 횟수</span>
+<span className="text-2xl font-black text-violet-700 dark:text-violet-300">
+{displayStats.overallPersonalParticipationCount}회
+</span>
+<span className="text-[10px] text-violet-600/80 block mt-0.5 font-medium">
+이용인별 하루 1회 · 등원만 집계 (미지원·결석·휴원 제외)
+</span>
+</div>
+<div className="bg-rose-50 dark:bg-rose-950/40 p-3 rounded-xl border border-rose-200 dark:border-rose-800 text-center">
+<span className="text-[11px] text-rose-700 dark:text-rose-400 block font-semibold mb-0.5">결석 일수</span>
+<span className="text-2xl font-black text-rose-700 dark:text-rose-300">
+{displayStats.totalAbsent}일
+</span>
+<span className="text-[10px] text-rose-600/80 block mt-0.5 font-medium">
+미지원: {displayStats.totalUnsupported}일
+<br />
+휴원: {displayStats.totalClosed}일
+</span>
+</div>
+<div className="bg-sky-50 dark:bg-sky-950/40 p-3 rounded-xl border border-sky-200 dark:border-sky-800 text-center">
+<span className="text-[11px] text-sky-700 dark:text-sky-400 block font-semibold mb-0.5">개인활동 총 횟수</span>
+<span className="text-2xl font-black text-sky-700 dark:text-sky-300">
+{Object.values(displayStats.personalCounts).reduce((a, b) => a + b, 0)}회
+</span>
+<span className="text-[10px] text-sky-600/80 block mt-0.5 font-medium">
+5가지 활동 합계
+</span>
+</div>
+<div className="bg-amber-50 dark:bg-amber-950/40 p-3 rounded-xl border border-amber-200 dark:border-amber-800 text-center">
+<span className="text-[11px] text-amber-700 dark:text-amber-400 block font-semibold mb-0.5">집계 대상 월</span>
+<span className="text-2xl font-black text-amber-700 dark:text-amber-300">
+{displayStats.targetMonthKeysCount}개월
+</span>
+<span className="text-[10px] text-amber-600/80 block mt-0.5 font-medium">
+기록 데이터 기반
+</span>
+</div>
+</div>
+)}
 <div className="bg-slate-50 dark:bg-slate-900/60 p-4 rounded-2xl border border-slate-200 dark:border-slate-700">
 <div className="flex items-center justify-between mb-3">
 <h3 className="font-extrabold text-slate-800 dark:text-slate-100 flex items-center gap-1.5 text-xs">
@@ -3405,8 +3525,8 @@ className={`px-2 py-1 rounded-lg text-xs transition cursor-pointer ${statsView =
 <thead>
 <tr className="bg-white dark:bg-slate-800 text-slate-500 dark:text-slate-400">
 <th className="px-2.5 py-2 text-left font-extrabold">이용인</th>
-<th className="px-2.5 py-2 text-center font-extrabold">개인선택 참여</th>
-<th className="px-2.5 py-2 text-center font-extrabold">일상생활 참여</th>
+<th className="px-2.5 py-2 text-center font-extrabold">{modernFeatures ? '개인선택 참여' : '등원'}</th>
+{modernFeatures && <th className="px-2.5 py-2 text-center font-extrabold">일상생활 참여</th>}
 <th className="px-2.5 py-2 text-center font-extrabold">결석</th>
 <th className="px-2.5 py-2 text-center font-extrabold">미지원</th>
 <th className="px-2.5 py-2 text-center font-extrabold">휴원</th>
@@ -3417,8 +3537,8 @@ className={`px-2 py-1 rounded-lg text-xs transition cursor-pointer ${statsView =
 {statsView === 'all' && (
 <tr className="bg-violet-50 dark:bg-violet-950/30 border-t border-slate-200 dark:border-slate-700">
 <td className="px-2.5 py-2 font-black text-violet-700 dark:text-violet-300 whitespace-nowrap">전체 합계</td>
-<td className="px-2.5 py-2 text-center font-black text-emerald-600 dark:text-emerald-400">{displayParticipation.personal}회</td>
-<td className="px-2.5 py-2 text-center font-black text-sky-600 dark:text-sky-400">{displayParticipation.daily}회</td>
+<td className="px-2.5 py-2 text-center font-black text-emerald-600 dark:text-emerald-400">{modernFeatures ? displayParticipation.personal : displayStats.totalAttendance}회</td>
+{modernFeatures && <td className="px-2.5 py-2 text-center font-black text-sky-600 dark:text-sky-400">{displayParticipation.daily}회</td>}
 <td className="px-2.5 py-2 text-center font-bold text-rose-600 dark:text-rose-400">{displayStats.totalAbsent}회</td>
 <td className="px-2.5 py-2 text-center font-bold text-amber-600 dark:text-amber-400">{displayStats.totalUnsupported}회</td>
 <td className="px-2.5 py-2 text-center font-bold text-slate-500 dark:text-slate-400">{displayStats.totalClosed}일</td>
@@ -3428,8 +3548,8 @@ className={`px-2 py-1 rounded-lg text-xs transition cursor-pointer ${statsView =
 {extendedStats.participantAttendanceStats.map(ps => (
 <tr key={ps.id} className="border-t border-slate-200 dark:border-slate-700">
 <td className="px-2.5 py-2 font-extrabold text-slate-700 dark:text-slate-200 whitespace-nowrap">{ps.name}</td>
-<td className="px-2.5 py-2 text-center font-black text-emerald-600 dark:text-emerald-400">{participationStats.byPerson[ps.id]?.personal || 0}회</td>
-<td className="px-2.5 py-2 text-center font-black text-sky-600 dark:text-sky-400">{participationStats.byPerson[ps.id]?.daily || 0}회</td>
+<td className="px-2.5 py-2 text-center font-black text-emerald-600 dark:text-emerald-400">{modernFeatures ? (participationStats.byPerson[ps.id]?.personal || 0) : ps.attendance}회</td>
+{modernFeatures && <td className="px-2.5 py-2 text-center font-black text-sky-600 dark:text-sky-400">{participationStats.byPerson[ps.id]?.daily || 0}회</td>}
 <td className="px-2.5 py-2 text-center font-bold text-rose-600 dark:text-rose-400">{ps.absent}회</td>
 <td className="px-2.5 py-2 text-center font-bold text-amber-600 dark:text-amber-400">{ps.unsupported}회</td>
 <td className="px-2.5 py-2 text-center font-bold text-slate-500 dark:text-slate-400">{ps.closed}일</td>

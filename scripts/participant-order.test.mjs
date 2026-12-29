@@ -19,6 +19,6 @@ const choose=new Function('orderListRef',source.slice(targetStart,targetEnd)+'\n
 assert.deepEqual(choose({id:'1',y:800}),{id:'15',edge:'after'});
 assert.deepEqual(choose({id:'15',y:-5}),{id:'1',edge:'before'});
 assert.deepEqual(choose({id:'1',y:78}),{id:'3',edge:'before'});
-assert.ok(source.includes("useState('all')"));
-assert.ok(source.includes('>개인선택 참여</th>')&&source.includes('>일상생활 참여</th>'));
+assert.ok(source.includes("useState(modernFeatures ? 'all' : 'person')"));
+assert.ok(source.includes("modernFeatures ? '개인선택 참여' : '등원'")&&source.includes('>일상생활 참여</th>'));
 console.log('PASS: reorder in both directions, drop placement, record identity, statistics labels.');
